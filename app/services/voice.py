@@ -7,8 +7,32 @@ from xml.sax.saxutils import unescape
 
 import edge_tts
 import requests
-from edge_tts import SubMaker, submaker
-from edge_tts.submaker import mktimestamp
+from edge_tts import submaker
+
+
+def mktimestamp(time_unit: float) -> str:
+    """Convert 100-nanosecond units to SRT timestamp (HH:MM:SS.mmm).
+    Reimplemented for edge-tts 7.x which removed this function."""
+    hr = int(time_unit // 36_000_000_000)
+    mn = int((time_unit % 36_000_000_000) // 600_000_000)
+    sc = int((time_unit % 600_000_000) // 10_000_000)
+    ms = int((time_unit % 10_000_000) // 10_000)
+    return f"{hr:02d}:{mn:02d}:{sc:02d}.{ms:03d}"
+
+
+# ── edge-tts 7.x compatibility shim ──
+# 7.x removed SubMaker.subs, .offset, .create_sub() and replaced
+# WordBoundary events with SentenceBoundary. This shim restores the
+# old interface so the rest of voice.py works unchanged.
+class SubMaker(submaker.SubMaker):
+    def __init__(self):
+        super().__init__()
+        self.subs = []
+        self.offset = []
+
+    def create_sub(self, timestamp_tuple, text):
+        self.subs.append(text)
+        self.offset.append(timestamp_tuple)
 from loguru import logger
 from moviepy.video.tools import subtitles
 from moviepy.audio.io.AudioFileClip import AudioFileClip
@@ -1179,12 +1203,16 @@ def azure_tts_v1(
 
             async def _do() -> SubMaker:
                 communicate = edge_tts.Communicate(text, voice_name, rate=rate_str)
-                sub_maker = edge_tts.SubMaker()
+                sub_maker = SubMaker()
                 with open(voice_file, "wb") as file:
                     async for chunk in communicate.stream():
                         if chunk["type"] == "audio":
                             file.write(chunk["data"])
                         elif chunk["type"] == "WordBoundary":
+                            sub_maker.create_sub(
+                                (chunk["offset"], chunk["duration"]), chunk["text"]
+                            )
+                        elif chunk["type"] == "SentenceBoundary":
                             sub_maker.create_sub(
                                 (chunk["offset"], chunk["duration"]), chunk["text"]
                             )
